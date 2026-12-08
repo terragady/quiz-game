@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 
-import type { Difficulty, Question } from '@quiz/shared';
+import type { Question } from '@quiz/shared';
+
+import { isDifficulty, shuffle as defaultShuffle } from './loader.js';
 
 export interface TriviaApiResult {
   category: string;
@@ -15,30 +17,11 @@ export interface TriviaApiResult {
   isNiche?: boolean;
 }
 
-const DIFFICULTIES: ReadonlySet<string> = new Set<Difficulty>([
-  'easy',
-  'medium',
-  'hard',
-]);
-
 export type Shuffle = <T>(items: T[]) => T[];
-
-const fisherYatesShuffle: Shuffle = (items) => {
-  const result = [...items];
-  for (let i = result.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [result[i], result[j]] = [result[j], result[i]];
-  }
-  return result;
-};
 
 function questionId(text: string): string {
   const hash = createHash('sha1').update(text).digest('hex').slice(0, 10);
   return `tta-${hash}`;
-}
-
-function isDifficulty(value: string): value is Difficulty {
-  return DIFFICULTIES.has(value);
 }
 
 export function formatCategory(raw: string): string {
@@ -52,7 +35,7 @@ export function formatCategory(raw: string): string {
 
 export function normalizeTriviaApiResult(
   raw: TriviaApiResult,
-  shuffle: Shuffle = fisherYatesShuffle,
+  shuffle: Shuffle = defaultShuffle,
 ): Question {
   const difficulty = raw.difficulty?.trim();
   if (!isDifficulty(difficulty)) {
@@ -89,7 +72,7 @@ export function normalizeTriviaApiResult(
 
 export function normalizeTriviaApiResults(
   results: TriviaApiResult[],
-  shuffle: Shuffle = fisherYatesShuffle,
+  shuffle: Shuffle = defaultShuffle,
 ): Question[] {
   const byId = new Map<string, Question>();
   for (const result of results) {

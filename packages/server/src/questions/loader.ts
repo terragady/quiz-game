@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { parseMelody } from '@quiz/shared';
-import type { CategorySummary, Difficulty, Question } from '@quiz/shared';
+import type { Difficulty, Question } from '@quiz/shared';
 
 import { withTidyCategories } from './categories.js';
 
@@ -34,7 +34,7 @@ function requireNonEmptyString(value: unknown, label: string): void {
   }
 }
 
-function isDifficulty(value: unknown): value is Difficulty {
+export function isDifficulty(value: unknown): value is Difficulty {
   return typeof value === 'string' && DIFFICULTIES.has(value);
 }
 
@@ -308,16 +308,6 @@ export function filterQuestions(
     }
     return true;
   });
-}
-
-export function listCategories(questions: Question[]): CategorySummary[] {
-  const counts = new Map<string, number>();
-  for (const q of questions) {
-    counts.set(q.category, (counts.get(q.category) ?? 0) + 1);
-  }
-  return [...counts.entries()]
-    .map(([name, count]) => ({ name, count }))
-    .toSorted((a, b) => a.name.localeCompare(b.name));
 }
 
 export function shuffle<T>(items: T[]): T[] {

@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 
-import type { Difficulty, Question } from '@quiz/shared';
+import type { Question } from '@quiz/shared';
+
+import { isDifficulty, shuffle as defaultShuffle } from './loader.js';
 
 export interface OpenTdbResult {
   category: string;
@@ -11,22 +13,7 @@ export interface OpenTdbResult {
   incorrect_answers: string[];
 }
 
-const DIFFICULTIES: ReadonlySet<string> = new Set<Difficulty>([
-  'easy',
-  'medium',
-  'hard',
-]);
-
 export type Shuffle = <T>(items: T[]) => T[];
-
-const fisherYatesShuffle: Shuffle = (items) => {
-  const result = [...items];
-  for (let i = result.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [result[i], result[j]] = [result[j], result[i]];
-  }
-  return result;
-};
 
 export function decodeApiText(value: string): string {
   try {
@@ -44,13 +31,9 @@ function questionId(decodedText: string): string {
   return `otdb-${hash}`;
 }
 
-function isDifficulty(value: string): value is Difficulty {
-  return DIFFICULTIES.has(value);
-}
-
 export function normalizeResult(
   raw: OpenTdbResult,
-  shuffle: Shuffle = fisherYatesShuffle,
+  shuffle: Shuffle = defaultShuffle,
 ): Question {
   const difficulty = decodeApiText(raw.difficulty);
   if (!isDifficulty(difficulty)) {
@@ -80,7 +63,7 @@ export function normalizeResult(
 
 export function normalizeResults(
   results: OpenTdbResult[],
-  shuffle: Shuffle = fisherYatesShuffle,
+  shuffle: Shuffle = defaultShuffle,
 ): Question[] {
   const byId = new Map<string, Question>();
   for (const result of results) {

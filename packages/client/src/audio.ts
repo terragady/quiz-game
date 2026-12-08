@@ -83,6 +83,23 @@ function tone(
   return oscillator;
 }
 
+const activeMelodyOscillators = new Set<OscillatorNode>();
+
+function stopOscillator(oscillator: OscillatorNode): void {
+  try {
+    oscillator.stop();
+  } catch {
+    void 0;
+  }
+  activeMelodyOscillators.delete(oscillator);
+}
+
+export function stopMelody(): void {
+  for (const oscillator of activeMelodyOscillators) {
+    stopOscillator(oscillator);
+  }
+}
+
 // Plays a "name that tune" melody and returns a function that stops it.
 export function playMelody(melody: Melody, startIn = 0): () => void {
   const beatSeconds = 60 / melody.bpm;
@@ -95,12 +112,20 @@ export function playMelody(melody: Melody, startIn = 0): () => void {
         volume: 0.22,
       });
       if (oscillator) {
+        activeMelodyOscillators.add(oscillator);
+        oscillator.addEventListener(
+          'ended',
+          () => {
+            activeMelodyOscillators.delete(oscillator);
+          },
+          { once: true },
+        );
         oscillators.push(oscillator);
       }
     }
     at += length;
   }
-  return () => oscillators.forEach((oscillator) => oscillator.stop());
+  return () => oscillators.forEach(stopOscillator);
 }
 
 export const sounds = {

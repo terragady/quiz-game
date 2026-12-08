@@ -4,6 +4,7 @@ import { describe, it, expect } from 'vitest';
 import {
   previousScoreOf,
   orderIds,
+  ranksOf,
   lerpScore,
   easeOutCubic,
   standingsSignature,
@@ -62,6 +63,20 @@ describe('orderIds', () => {
     const input = [...rows];
     orderIds(input, (r) => r.score);
     expect(input).toEqual(rows);
+  });
+});
+
+describe('ranksOf', () => {
+  it('assigns shared ranks on ties and skips subsequent ranks', () => {
+    const tied = [
+      row({ playerId: 'a', nickname: 'Ada', score: 500 }),
+      row({ playerId: 'b', nickname: 'Bob', score: 500 }),
+      row({ playerId: 'c', nickname: 'Cid', score: 200 }),
+    ];
+    const ranks = ranksOf(tied, (r) => r.score);
+    expect(ranks.get('a')).toBe(1);
+    expect(ranks.get('b')).toBe(1);
+    expect(ranks.get('c')).toBe(3);
   });
 });
 

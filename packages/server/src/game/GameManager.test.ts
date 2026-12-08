@@ -196,6 +196,26 @@ describe('GameManager start', () => {
       /Question count/,
     );
   });
+
+  it('ignores out-of-range reveal/leaderboard timings when autoAdvance is off', () => {
+    game.start({
+      ...baseSettings,
+      autoAdvance: false,
+      revealSeconds: 999,
+      leaderboardSeconds: 0,
+    });
+    expect(game.getPublicState().settings).toMatchObject({
+      autoAdvance: false,
+      revealSeconds: 5,
+      leaderboardSeconds: 8,
+    });
+  });
+
+  it('rejects out-of-range reveal/leaderboard timings when autoAdvance is on', () => {
+    expect(() =>
+      game.start({ ...baseSettings, autoAdvance: true, revealSeconds: 999 }),
+    ).toThrow(/Reveal seconds/);
+  });
 });
 
 describe('GameManager answering', () => {
@@ -400,23 +420,22 @@ describe('GameManager leaderboard', () => {
     });
   });
 
-  it('ranks players by score with ties sharing a rank', () => {
-    const a = game.addPlayer('A');
-    const b = game.addPlayer('B');
-    const c = game.addPlayer('C');
+  it('ranks players by score with ties sharing a rank and sorted by nickname', () => {
+    const b = game.addPlayer('Bob');
+    const a = game.addPlayer('Alice');
+    const c = game.addPlayer('Carol');
     startGame(game, baseSettings);
-    game.submitAnswer(a, correctOptionIndex(game));
     game.submitAnswer(b, correctOptionIndex(game));
+    game.submitAnswer(a, correctOptionIndex(game));
     game.submitAnswer(c, wrongOptionIndex(game));
     game.reveal();
 
     const rows = game.getPublicState().leaderboard;
-    const rankByNickname = Object.fromEntries(
-      rows.map((r) => [r.nickname, r.rank]),
-    );
-    expect(rankByNickname.A).toBe(1);
-    expect(rankByNickname.B).toBe(1);
-    expect(rankByNickname.C).toBe(3);
+    expect(rows.map((r) => [r.nickname, r.rank])).toEqual([
+      ['Alice', 1],
+      ['Bob', 1],
+      ['Carol', 3],
+    ]);
   });
 });
 
@@ -493,7 +512,7 @@ describe('GameManager play again', () => {
     });
   });
 
-  it('sends a finished game back to the lobby with the same players and zero scores', () => {
+  it('sends a finished game back to the lobby with connected players at zero and drops disconnected seats', () => {
     const alice = game.addPlayer('Alice');
     const bob = game.addPlayer('Bob');
     game.setConnected(bob, false);
@@ -511,13 +530,10 @@ describe('GameManager play again', () => {
     expect(state.endsAt).toBeNull();
     expect(
       state.players.map((p) => [p.nickname, p.score, p.connected]),
-    ).toEqual([
-      ['Alice', 0, true],
-      ['Bob', 0, false],
-    ]);
+    ).toEqual([['Alice', 0, true]]);
     expect(state.leaderboard.every((row) => row.lastPoints === 0)).toBe(true);
     expect(game.hasPlayer(alice)).toBe(true);
-    expect(game.hasPlayer(bob)).toBe(true);
+    expect(game.hasPlayer(bob)).toBe(false);
   });
 
   it('starts the next round with fresh stats and lets new players join', () => {
@@ -640,12 +656,48 @@ describe('GameManager question memory', () => {
     expect(first).not.toContain(second[0]);
   });
 
-  it('starts over once there are not enough new questions left', () => {
-    playRound(2);
+  it('starts over once there are not enough new questions left, keeping remaining unseen ones first', () => {
+    const first = playRound(2);
+    const unseen = makePool()
+      .map((q) => q.id)
+      .find((id) => !first.includes(id));
     const second = playRound(2);
     expect(second).toHaveLength(2);
+    expect(new Set(second).size).toBe(2);
+    expect(second).toContain(unseen);
     const third = playRound(3);
     expect(new Set(third).size).toBe(3);
+  });
+
+  it('recycling one category does not clear history for other categories', () => {
+    const scienceFirst = (() => {
+      startGame(game, {
+        ...baseSettings,
+        questionCount: 1,
+        categories: ['Science'],
+      });
+      const id = game.getPublicState().currentQuestion?.id;
+      game.end();
+      game.resetToLobby();
+      return id;
+    })();
+
+    // Exhaust and recycle History (only 1 question exists, asking for 2).
+    startGame(game, {
+      ...baseSettings,
+      questionCount: 2,
+      categories: ['History'],
+    });
+    game.end();
+    game.resetToLobby();
+
+    // The remaining unseen Science question should still be picked next.
+    startGame(game, {
+      ...baseSettings,
+      questionCount: 1,
+      categories: ['Science'],
+    });
+    expect(game.getPublicState().currentQuestion?.id).not.toBe(scienceFirst);
   });
 });
 

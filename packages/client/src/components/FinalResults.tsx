@@ -42,7 +42,7 @@ export function FinalResults({ rows }: { rows: LeaderboardRow[] }) {
               <span className="podium__name">{row.nickname}</span>
               <span className="podium__score">{row.score}</span>
               <span className="podium__block" aria-hidden="true">
-                {MEDALS[place]}
+                {MEDALS[Math.min(row.rank - 1, MEDALS.length - 1)]}
               </span>
             </li>
           );

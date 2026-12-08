@@ -23,7 +23,11 @@ import type {
   Question,
 } from '@quiz/shared';
 
-import { selectQuestions, shuffle } from '../questions/loader.js';
+import {
+  filterQuestions,
+  shuffle,
+  withShuffledOptions,
+} from '../questions/loader.js';
 import type { SelectionCriteria } from '../questions/loader.js';
 
 // With music questions on, about one question in this many is a tune.
@@ -119,7 +123,24 @@ function normalizeCategories(categories: unknown): string[] {
   return result;
 }
 
+function isIntInRange(
+  value: unknown,
+  min: number,
+  max: number,
+): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= min &&
+    value <= max
+  );
+}
+
 function validateSettings(settings: GameSettings): GameSettings {
+  if (typeof settings !== 'object' || settings === null) {
+    throw new Error('Invalid settings.');
+  }
+
   const {
     minQuestionCount,
     maxQuestionCount,
@@ -132,18 +153,18 @@ function validateSettings(settings: GameSettings): GameSettings {
   } = SETTINGS_LIMITS;
 
   if (
-    !Number.isInteger(settings.questionCount) ||
-    settings.questionCount < minQuestionCount ||
-    settings.questionCount > maxQuestionCount
+    !isIntInRange(settings.questionCount, minQuestionCount, maxQuestionCount)
   ) {
     throw new Error(
       `Question count must be between ${minQuestionCount} and ${maxQuestionCount}.`,
     );
   }
   if (
-    !Number.isInteger(settings.secondsPerQuestion) ||
-    settings.secondsPerQuestion < minSecondsPerQuestion ||
-    settings.secondsPerQuestion > maxSecondsPerQuestion
+    !isIntInRange(
+      settings.secondsPerQuestion,
+      minSecondsPerQuestion,
+      maxSecondsPerQuestion,
+    )
   ) {
     throw new Error(
       `Seconds per question must be between ${minSecondsPerQuestion} and ${maxSecondsPerQuestion}.`,
@@ -155,20 +176,28 @@ function validateSettings(settings: GameSettings): GameSettings {
   ) {
     throw new Error('Invalid difficulty.');
   }
-  if (
-    !Number.isInteger(settings.revealSeconds) ||
-    settings.revealSeconds < minRevealSeconds ||
-    settings.revealSeconds > maxRevealSeconds
-  ) {
+
+  const autoAdvance = booleanOr(
+    settings.autoAdvance,
+    DEFAULT_SETTINGS.autoAdvance,
+  );
+  const revealValid = isIntInRange(
+    settings.revealSeconds,
+    minRevealSeconds,
+    maxRevealSeconds,
+  );
+  const leaderboardValid = isIntInRange(
+    settings.leaderboardSeconds,
+    minLeaderboardSeconds,
+    maxLeaderboardSeconds,
+  );
+
+  if (autoAdvance && !revealValid) {
     throw new Error(
       `Reveal seconds must be between ${minRevealSeconds} and ${maxRevealSeconds}.`,
     );
   }
-  if (
-    !Number.isInteger(settings.leaderboardSeconds) ||
-    settings.leaderboardSeconds < minLeaderboardSeconds ||
-    settings.leaderboardSeconds > maxLeaderboardSeconds
-  ) {
+  if (autoAdvance && !leaderboardValid) {
     throw new Error(
       `Leaderboard seconds must be between ${minLeaderboardSeconds} and ${maxLeaderboardSeconds}.`,
     );
@@ -179,9 +208,13 @@ function validateSettings(settings: GameSettings): GameSettings {
     secondsPerQuestion: settings.secondsPerQuestion,
     categories: normalizeCategories(settings.categories),
     difficulty: settings.difficulty,
-    autoAdvance: settings.autoAdvance,
-    revealSeconds: settings.revealSeconds,
-    leaderboardSeconds: settings.leaderboardSeconds,
+    autoAdvance,
+    revealSeconds: revealValid
+      ? settings.revealSeconds
+      : DEFAULT_SETTINGS.revealSeconds,
+    leaderboardSeconds: leaderboardValid
+      ? settings.leaderboardSeconds
+      : DEFAULT_SETTINGS.leaderboardSeconds,
     categoryIntro: booleanOr(
       settings.categoryIntro,
       DEFAULT_SETTINGS.categoryIntro,
@@ -216,6 +249,7 @@ function defaultSettingsSnapshot(): GameSettings {
 
 export class GameManager {
   readonly code: string;
+  readonly hostToken: string;
 
   private readonly questionPool: Question[];
   private readonly now: () => number;
@@ -233,6 +267,7 @@ export class GameManager {
 
   constructor(options: GameManagerOptions) {
     this.code = options.code;
+    this.hostToken = randomUUID();
     this.questionPool = options.questionPool;
     this.now = options.now ?? (() => Date.now());
     this.startCountdownMs =
@@ -248,7 +283,7 @@ export class GameManager {
     if (this.phaseValue !== 'lobby') {
       throw new Error('The game has already started.');
     }
-    const trimmed = nickname.trim();
+    const trimmed = typeof nickname === 'string' ? nickname.trim() : '';
     if (trimmed.length === 0) {
       throw new Error('Nickname cannot be empty.');
     }
@@ -428,7 +463,7 @@ export class GameManager {
     this.phaseValue = 'ended';
   }
 
-  // "Play again": same room and seats, scores and stats back to zero.
+  // "Play again": same room and connected seats, scores and stats back to zero.
   resetToLobby(): void {
     if (this.phaseValue === 'lobby') {
       return;
@@ -436,7 +471,11 @@ export class GameManager {
     if (this.phaseValue !== 'ended') {
       throw new Error('The game has not ended yet.');
     }
-    for (const player of this.players.values()) {
+    for (const [id, player] of this.players) {
+      if (!player.connected) {
+        this.players.delete(id);
+        continue;
+      }
       player.score = 0;
       player.lastPoints = 0;
       player.streak = 0;
@@ -489,6 +528,7 @@ export class GameManager {
           ? this.optionVoters()
           : null,
       leaderboard: this.leaderboard(),
+      serverNow: this.now(),
     };
   }
 
@@ -511,17 +551,28 @@ export class GameManager {
     return shuffle([...tunes, ...others]);
   }
 
-  // Prefers questions this room hasn't played yet. When too few are left,
-  // that group of questions starts over.
+  // Prefers questions this room hasn't played yet. When fewer than needed
+  // remain in the active filter, keeps those and recycles only that slice.
   private pickFresh(pool: Question[], criteria: SelectionCriteria): Question[] {
     if (criteria.count <= 0) {
       return [];
     }
-    const unused = pool.filter((q) => !this.usedQuestionIds.has(q.id));
-    let selected = selectQuestions(unused, criteria);
-    if (selected.length < criteria.count) {
-      selected = selectQuestions(pool, criteria);
-      for (const question of pool) {
+    const matching = filterQuestions(pool, criteria);
+    const unused = matching.filter((q) => !this.usedQuestionIds.has(q.id));
+    let selected: Question[];
+    if (unused.length >= criteria.count) {
+      selected = shuffle(unused)
+        .slice(0, criteria.count)
+        .map(withShuffledOptions);
+    } else {
+      const unusedIds = new Set(unused.map((q) => q.id));
+      const recycled = matching.filter((q) => !unusedIds.has(q.id));
+      const needed = Math.max(0, criteria.count - unused.length);
+      selected = [
+        ...shuffle(unused),
+        ...shuffle(recycled).slice(0, needed),
+      ].map(withShuffledOptions);
+      for (const question of matching) {
         this.usedQuestionIds.delete(question.id);
       }
     }
@@ -656,7 +707,7 @@ export class GameManager {
 
   private leaderboard(): LeaderboardRow[] {
     const sorted = [...this.players.values()].toSorted(
-      (a, b) => b.score - a.score,
+      (a, b) => b.score - a.score || a.nickname.localeCompare(b.nickname),
     );
     const includeStats = this.phaseValue === 'ended';
     let rank = 0;

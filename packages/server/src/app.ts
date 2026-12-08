@@ -33,6 +33,7 @@ export interface GameServerOptions {
   clientDir?: string;
   startCountdownMs?: number;
   introMs?: number;
+  maxRooms?: number;
   corsOrigin?: string | string[] | boolean;
 }
 
@@ -69,13 +70,17 @@ export function createGameServer(
     ServerToClientEvents,
     InterServerEvents,
     SocketData
-  >(httpServer, {
-    cors: { origin: options.corsOrigin ?? true },
-  });
+  >(
+    httpServer,
+    options.corsOrigin !== undefined
+      ? { cors: { origin: options.corsOrigin } }
+      : undefined,
+  );
 
   const service = new GameService(io, questionPool, {
     startCountdownMs: options.startCountdownMs,
     introMs: options.introMs,
+    maxRooms: options.maxRooms,
   });
   io.on('connection', (socket) => service.register(socket));
 

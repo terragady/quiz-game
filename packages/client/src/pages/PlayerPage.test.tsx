@@ -653,6 +653,88 @@ describe('PlayerPage reconnection', () => {
 
     expect(fake.emittedArgs('playerRejoin')).toHaveLength(0);
   });
+
+  it('captures answerResult emitted immediately with playerRejoin during reveal', async () => {
+    localStorage.setItem(
+      'quiz.playerSession',
+      JSON.stringify({ code: 'WXYZ', playerId: 'p1', nickname: 'Alice' }),
+    );
+    fake.respondToAck('playerRejoin', () => {
+      // Simulate server emitting answerResult in the same tick as the ack.
+      queueMicrotask(() =>
+        fake.serverEmit('answerResult', {
+          questionId: 'q1',
+          correct: true,
+          correctIndex: 0,
+          selectedIndex: 0,
+          pointsAwarded: 900,
+          totalScore: 900,
+          rank: 1,
+          streak: 1,
+        }),
+      );
+      return {
+        ok: true,
+        playerId: 'p1',
+        state: {
+          ...questionState(['A', 'B', 'C', 'D']),
+          phase: 'reveal',
+          endsAt: null,
+          revealedCorrectIndex: 0,
+        },
+      };
+    });
+
+    renderPlayer(fake, '/play');
+
+    expect(await screen.findByText('Correct!')).toBeInTheDocument();
+    expect(screen.getByText('+900')).toBeInTheDocument();
+  });
+
+  it('locks answer buttons after rejoining a question already answered', async () => {
+    localStorage.setItem(
+      'quiz.playerSession',
+      JSON.stringify({ code: 'WXYZ', playerId: 'p1', nickname: 'Alice' }),
+    );
+    fake.respondToAck('playerRejoin', () => ({
+      ok: true,
+      playerId: 'p1',
+      state: {
+        ...questionState(['A', 'B', 'C', 'D']),
+        players: [
+          {
+            id: 'p1',
+            nickname: 'Alice',
+            score: 0,
+            connected: true,
+            hasAnswered: true,
+          },
+        ],
+      },
+    }));
+
+    renderPlayer(fake, '/play');
+
+    expect(
+      await screen.findByText(/Answer locked in — sit tight/i),
+    ).toBeInTheDocument();
+    for (const button of answerButtons()) {
+      expect(button).toBeDisabled();
+    }
+  });
+
+  it('does not send a duplicate playerRejoin when connect fires while rejoin is in flight', () => {
+    localStorage.setItem(
+      'quiz.playerSession',
+      JSON.stringify({ code: 'WXYZ', playerId: 'p1', nickname: 'Alice' }),
+    );
+    // No ack responder registered, so the initial playerRejoin stays in flight.
+    renderPlayer(fake, '/play');
+    expect(fake.emittedArgs('playerRejoin')).toHaveLength(1);
+
+    act(() => fake.serverEmit('connect'));
+    expect(fake.emittedArgs('playerRejoin')).toHaveLength(1);
+  });
 });
 
 describe('PlayerPage nickname cookie', () => {

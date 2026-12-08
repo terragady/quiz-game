@@ -81,4 +81,33 @@ describe('SettingsForm', () => {
       expect.objectContaining({ showVoters: false }),
     );
   });
+
+  it('resets out-of-range auto-advance timings to defaults when turning auto-advance off', async () => {
+    const onChange = vi.fn();
+    render(
+      <SettingsForm
+        settings={{
+          ...DEFAULT_SETTINGS,
+          autoAdvance: true,
+          revealSeconds: 999,
+          leaderboardSeconds: 0,
+        }}
+        onChange={onChange}
+      />,
+    );
+
+    await userEvent.click(
+      screen.getByLabelText(
+        'Advance automatically (reveal → leaderboard → next)',
+      ),
+    );
+
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        autoAdvance: false,
+        revealSeconds: DEFAULT_SETTINGS.revealSeconds,
+        leaderboardSeconds: DEFAULT_SETTINGS.leaderboardSeconds,
+      }),
+    );
+  });
 });

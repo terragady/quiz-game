@@ -3,6 +3,7 @@ import type {
   GameSettings,
   InterServerEvents,
   Question,
+  Role,
   ServerToClientEvents,
   SocketData,
 } from '@quiz/shared';
@@ -13,7 +14,6 @@ import {
 } from '@quiz/shared';
 import type { Server, Socket } from 'socket.io';
 
-import { listCategories } from '../questions/loader.js';
 import { generateGameCode } from './code.js';
 import { GameManager } from './GameManager.js';
 
@@ -32,14 +32,28 @@ type QuizSocket = Socket<
 >;
 
 const ROOM_CLEANUP_GRACE_MS = 5 * 60 * 1000;
+const MAX_ROOMS = 500;
 
 export interface GameServiceOptions {
   startCountdownMs?: number;
   introMs?: number;
+  maxRooms?: number;
 }
 
 function normalizeCode(code: string): string {
   return code.trim().toUpperCase();
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function callAck(ack: unknown, result: unknown): void {
+  if (typeof ack === 'function') {
+    (ack as (value: unknown) => void)(result);
+  }
 }
 
 function toMessage(error: unknown): string {
@@ -60,6 +74,7 @@ export class GameService {
   private readonly lastReactionAt = new Map<string, number>();
   private readonly startCountdownMs: number;
   private readonly introMs: number | undefined;
+  private readonly maxRooms: number;
 
   constructor(
     private readonly io: QuizServer,
@@ -69,51 +84,78 @@ export class GameService {
     this.startCountdownMs =
       options.startCountdownMs ?? START_COUNTDOWN_SECONDS * 1000;
     this.introMs = options.introMs;
+    this.maxRooms = options.maxRooms ?? MAX_ROOMS;
   }
 
   register(socket: QuizSocket): void {
-    socket.on('hostJoin', ({ code }, ack) => {
+    socket.on('hostJoin', (payload, ack) => {
+      const data = asRecord(payload);
+      const code = typeof data.code === 'string' ? data.code : undefined;
+      const hostToken =
+        typeof data.hostToken === 'string' ? data.hostToken : undefined;
       const existing = code ? this.games.get(normalizeCode(code)) : undefined;
-      const game = existing ?? this.createRoom();
-      this.leavePreviousRoom(socket, game.code);
+      if (existing && existing.hostToken !== hostToken) {
+        callAck(ack, {
+          ok: false,
+          error: 'Not authorized to host this game.',
+        });
+        return;
+      }
+      let game: GameManager;
+      try {
+        game = existing ?? this.createRoom();
+      } catch (error) {
+        callAck(ack, { ok: false, error: toMessage(error) });
+        return;
+      }
+      this.detachSocket(socket, game.code, 'host');
       this.cancelCleanup(game.code);
       socket.data.role = 'host';
       socket.data.code = game.code;
+      socket.data.playerId = undefined;
       void socket.join(game.code);
-      ack({
+      callAck(ack, {
         ok: true,
         state: game.getPublicState(),
-        categories: listCategories(this.questionPool),
+        hostToken: game.hostToken,
       });
     });
 
-    socket.on('playerJoin', ({ code, nickname }, ack) => {
-      const game = this.games.get(normalizeCode(code));
+    socket.on('playerJoin', (payload, ack) => {
+      const data = asRecord(payload);
+      const code = typeof data.code === 'string' ? data.code : '';
+      const nickname = typeof data.nickname === 'string' ? data.nickname : '';
+      const game = code ? this.games.get(normalizeCode(code)) : undefined;
       if (!game) {
-        ack({ ok: false, error: 'Game not found.' });
+        callAck(ack, { ok: false, error: 'Game not found.' });
         return;
       }
       try {
         const playerId = game.addPlayer(nickname);
+        this.detachSocket(socket, game.code, 'player', playerId);
         socket.data.role = 'player';
         socket.data.code = game.code;
         socket.data.playerId = playerId;
         this.playerSockets.set(playerId, socket.id);
         this.cancelCleanup(game.code);
         void socket.join(game.code);
-        ack({ ok: true, playerId, state: game.getPublicState() });
+        callAck(ack, { ok: true, playerId, state: game.getPublicState() });
         this.broadcastState(game.code);
       } catch (error) {
-        ack({ ok: false, error: toMessage(error) });
+        callAck(ack, { ok: false, error: toMessage(error) });
       }
     });
 
-    socket.on('playerRejoin', ({ code, playerId }, ack) => {
-      const game = this.games.get(normalizeCode(code));
-      if (!game || !game.hasPlayer(playerId)) {
-        ack({ ok: false, error: 'Your game session has expired.' });
+    socket.on('playerRejoin', (payload, ack) => {
+      const data = asRecord(payload);
+      const code = typeof data.code === 'string' ? data.code : '';
+      const playerId = typeof data.playerId === 'string' ? data.playerId : '';
+      const game = code ? this.games.get(normalizeCode(code)) : undefined;
+      if (!game || !playerId || !game.hasPlayer(playerId)) {
+        callAck(ack, { ok: false, error: 'Your game session has expired.' });
         return;
       }
+      this.detachSocket(socket, game.code, 'player', playerId);
       socket.data.role = 'player';
       socket.data.code = game.code;
       socket.data.playerId = playerId;
@@ -121,7 +163,7 @@ export class GameService {
       game.setConnected(playerId, true);
       this.cancelCleanup(game.code);
       void socket.join(game.code);
-      ack({ ok: true, playerId, state: game.getPublicState() });
+      callAck(ack, { ok: true, playerId, state: game.getPublicState() });
       this.broadcastState(game.code);
       if (game.phase === 'reveal') {
         socket.emit('answerResult', game.getAnswerResult(playerId));
@@ -175,11 +217,16 @@ export class GameService {
       this.broadcastState(game.code);
     });
 
-    socket.on('submitAnswer', ({ optionIndex }) => {
+    socket.on('submitAnswer', (payload) => {
       const game = this.socketGame(socket);
       const playerId = socket.data.playerId;
       if (!game || !playerId) {
         socket.emit('errorMessage', 'You are not in a game.');
+        return;
+      }
+      const { optionIndex } = asRecord(payload);
+      if (typeof optionIndex !== 'number') {
+        socket.emit('errorMessage', 'Invalid option.');
         return;
       }
       try {
@@ -199,6 +246,9 @@ export class GameService {
     });
 
     socket.on('sendReaction', (emoji) => {
+      if (typeof emoji !== 'string') {
+        return;
+      }
       const game = this.socketGame(socket);
       const playerId = socket.data.playerId;
       if (!game || !playerId) {
@@ -232,6 +282,8 @@ export class GameService {
       this.playerSockets.delete(playerId);
       this.lastReactionAt.delete(playerId);
       socket.data.playerId = undefined;
+      socket.data.code = undefined;
+      socket.data.role = undefined;
       void socket.leave(game.code);
       this.broadcastState(game.code);
       if (game.phase === 'question' && game.allConnectedAnswered()) {
@@ -241,20 +293,7 @@ export class GameService {
     });
 
     socket.on('disconnect', () => {
-      const { playerId, code } = socket.data;
-      const game = code ? this.games.get(code) : undefined;
-      if (playerId && game && this.playerSockets.get(playerId) === socket.id) {
-        game.setConnected(playerId, false);
-        this.playerSockets.delete(playerId);
-        this.lastReactionAt.delete(playerId);
-        this.broadcastState(game.code);
-        if (game.phase === 'question' && game.allConnectedAnswered()) {
-          this.revealNow(game.code);
-        }
-      }
-      if (code) {
-        this.scheduleCleanupIfEmpty(code);
-      }
+      this.detachSocket(socket);
     });
   }
 
@@ -269,6 +308,9 @@ export class GameService {
   }
 
   private createRoom(): GameManager {
+    if (this.games.size >= this.maxRooms) {
+      throw new Error('Too many active games. Please try again later.');
+    }
     let code = generateGameCode();
     while (this.games.has(code)) {
       code = generateGameCode();
@@ -328,11 +370,36 @@ export class GameService {
     return game;
   }
 
-  private leavePreviousRoom(socket: QuizSocket, nextCode: string): void {
-    const previous = socket.data.code;
-    if (previous && previous !== nextCode) {
-      void socket.leave(previous);
-      this.scheduleCleanupIfEmpty(previous);
+  private detachSocket(
+    socket: QuizSocket,
+    nextCode?: string,
+    nextRole?: Role,
+    nextPlayerId?: string,
+  ): void {
+    const { playerId, code } = socket.data;
+    const sameSeat =
+      nextRole === 'player' &&
+      nextCode !== undefined &&
+      code === nextCode &&
+      playerId === nextPlayerId;
+
+    if (playerId && code && !sameSeat) {
+      const prevGame = this.games.get(code);
+      if (prevGame && this.playerSockets.get(playerId) === socket.id) {
+        prevGame.setConnected(playerId, false);
+        this.playerSockets.delete(playerId);
+        this.lastReactionAt.delete(playerId);
+        this.broadcastState(prevGame.code);
+        if (prevGame.phase === 'question' && prevGame.allConnectedAnswered()) {
+          this.revealNow(prevGame.code);
+        }
+      }
+      socket.data.playerId = undefined;
+    }
+
+    if (code && code !== nextCode) {
+      void socket.leave(code);
+      this.scheduleCleanupIfEmpty(code);
     }
   }
 
@@ -415,9 +482,6 @@ export class GameService {
     const state = game.getPublicState();
     this.broadcastState(code, state);
     if (state.currentQuestion && state.endsAt !== null) {
-      this.io
-        .to(code)
-        .emit('questionStarted', state.currentQuestion, state.endsAt);
       this.scheduleReveal(code, state.endsAt);
     }
   }

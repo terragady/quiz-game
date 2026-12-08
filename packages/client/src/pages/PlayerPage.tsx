@@ -136,12 +136,14 @@ function PlayerBody({
   state,
   playerId,
   selectedIndex,
+  locked,
   result,
   onAnswer,
 }: {
   state: PublicGameState | null;
   playerId: string;
   selectedIndex: number | null;
+  locked: boolean;
   result: AnswerResult | null;
   onAnswer: (index: number) => void;
 }) {
@@ -163,7 +165,7 @@ function PlayerBody({
       return (
         <div className="stack feedback">
           <h1>Get ready!</h1>
-          <Countdown endsAt={state.endsAt} />
+          <Countdown endsAt={state.endsAt} serverNow={state.serverNow} />
           <p className="muted">The first question is coming up…</p>
         </div>
       );
@@ -193,7 +195,6 @@ function PlayerBody({
       if (!question) {
         return <p className="center-text">Get ready…</p>;
       }
-      const locked = selectedIndex !== null;
       return (
         <div className="stack">
           <div className="question-meta">
@@ -318,6 +319,8 @@ export function PlayerPage() {
   const currentQuestionId = state?.currentQuestion?.id ?? null;
   const selectedIndex =
     answer && answer.questionId === currentQuestionId ? answer.index : null;
+  const me = state?.players.find((p) => p.id === playerId);
+  const alreadyAnswered = selectedIndex !== null || Boolean(me?.hasAnswered);
   const phase = state?.phase;
   useWakeLock(playerId !== null && phase !== 'ended');
 
@@ -333,13 +336,15 @@ export function PlayerPage() {
   const sessionRef = useRef<{ code: string; playerId: string } | null>(
     rejoinSession,
   );
+  const rejoinInFlightRef = useRef(false);
 
+  // Attached unconditionally so events sent immediately after a playerRejoin
+  // ack (such as answerResult during reveal) aren't missed before re-render.
   useEffect(() => {
-    if (!playerId) {
-      return undefined;
-    }
-
     const onState = (next: PublicGameState) => {
+      if (!sessionRef.current) {
+        return;
+      }
       setState((prev) => {
         if (prev && prev.phase !== next.phase) {
           setError(null);
@@ -352,9 +357,9 @@ export function PlayerPage() {
         // Save the seat again after "Play again". Not only in the lobby: a
         // phone that was asleep may first see the new round mid-question.
         const session = sessionRef.current;
-        const me = next.players.find((p) => p.id === session?.playerId);
-        if (session && me) {
-          writeSession({ ...session, nickname: me.nickname });
+        const player = next.players.find((p) => p.id === session.playerId);
+        if (player) {
+          writeSession({ ...session, nickname: player.nickname });
         }
       }
       if (next.phase === 'ended' || next.phase === 'lobby') {
@@ -365,11 +370,14 @@ export function PlayerPage() {
       }
     };
     const onAnswerResult = (next: AnswerResult) => {
+      if (!sessionRef.current) {
+        return;
+      }
       setResult(next);
       buzz(next.correct ? BUZZ.correct : BUZZ.wrong);
     };
     const onError = (message: string) => {
-      if (BENIGN_ANSWER_ERROR_SET.has(message)) {
+      if (!sessionRef.current || BENIGN_ANSWER_ERROR_SET.has(message)) {
         return;
       }
       setError(message);
@@ -384,7 +392,7 @@ export function PlayerPage() {
       socket.off('answerResult', onAnswerResult);
       socket.off('errorMessage', onError);
     };
-  }, [socket, playerId]);
+  }, [socket]);
 
   // Keep the URL's code in sync with the game you are actually in, so a stale
   // code left over from an earlier QR scan never lingers in the address bar.
@@ -406,10 +414,12 @@ export function PlayerPage() {
 
   const attemptRejoin = useCallback(
     (rejoinCode: string, rejoinPlayerId: string) => {
+      rejoinInFlightRef.current = true;
       socket.emit(
         'playerRejoin',
         { code: rejoinCode, playerId: rejoinPlayerId },
         (ack: JoinAck) => {
+          rejoinInFlightRef.current = false;
           if (ack.ok) {
             sessionRef.current = { code: rejoinCode, playerId: ack.playerId };
             setPlayerId(ack.playerId);
@@ -436,13 +446,18 @@ export function PlayerPage() {
   useEffect(() => {
     const onConnect = () => {
       const session = sessionRef.current;
-      if (session) {
+      if (session && !rejoinInFlightRef.current) {
         attemptRejoin(session.code, session.playerId);
       }
     };
+    const onDisconnect = () => {
+      rejoinInFlightRef.current = false;
+    };
     socket.on('connect', onConnect);
+    socket.on('disconnect', onDisconnect);
     return () => {
       socket.off('connect', onConnect);
+      socket.off('disconnect', onDisconnect);
     };
   }, [socket, attemptRejoin]);
 
@@ -493,6 +508,7 @@ export function PlayerPage() {
     socket.emit('playerLeave');
     clearSession();
     sessionRef.current = null;
+    rejoinInFlightRef.current = false;
     setConfirmLeaveOpen(false);
     setPlayerId(null);
     setState(null);
@@ -504,7 +520,7 @@ export function PlayerPage() {
 
   const handleAnswer = (index: number) => {
     const question = state?.currentQuestion;
-    if (state?.phase !== 'question' || !question || selectedIndex !== null) {
+    if (state?.phase !== 'question' || !question || alreadyAnswered) {
       return;
     }
     setAnswer({ questionId: question.id, index });
@@ -581,6 +597,7 @@ export function PlayerPage() {
         state={state}
         playerId={playerId}
         selectedIndex={selectedIndex}
+        locked={alreadyAnswered}
         result={shownResult}
         onAnswer={handleAnswer}
       />

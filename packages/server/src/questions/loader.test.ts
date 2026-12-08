@@ -8,7 +8,6 @@ import {
   dedupeByText,
   dropRewordedDuplicates,
   filterQuestions,
-  listCategories,
   loadQuestionPool,
   loadQuestions,
   mergeQuestions,
@@ -190,15 +189,6 @@ describe('selectQuestions', () => {
       expect(picked.options[picked.correctIndex]).toBe('Right');
       expect(picked.options.toSorted()).toEqual(source[0].options.toSorted());
     }
-  });
-});
-
-describe('listCategories', () => {
-  it('counts questions per category, sorted by name', () => {
-    expect(listCategories(sample)).toEqual([
-      { name: 'Geography', count: 1 },
-      { name: 'Science', count: 2 },
-    ]);
   });
 });
 

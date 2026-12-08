@@ -110,11 +110,11 @@ describe('createGameServer CORS configuration', () => {
     }
   }
 
-  it('reflects any origin by default', async () => {
+  it('does not reflect cross-origin requests by default', async () => {
     await withServer({}, async (handles) => {
       expect(
         await handshakeAllowOrigin(handles, 'https://anywhere.example'),
-      ).toBe('https://anywhere.example');
+      ).toBeNull();
     });
   });
 

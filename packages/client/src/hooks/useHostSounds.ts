@@ -1,8 +1,8 @@
 import { melodySeconds } from '@quiz/shared';
 import type { PublicGameState } from '@quiz/shared';
-import { useEffect, useEffectEvent } from 'react';
+import { useEffect, useEffectEvent, useRef } from 'react';
 
-import { playMelody, sounds } from '../audio.js';
+import { playMelody, sounds, stopMelody } from '../audio.js';
 import { REEL_SPIN_SECONDS } from '../components/CategoryReel.js';
 import { PODIUM_REVEAL_SECONDS } from '../components/FinalResults.js';
 
@@ -15,8 +15,16 @@ export function useHostSounds(state: PublicGameState | null): void {
   const questionNumber =
     state?.currentQuestion?.number ?? state?.upcoming?.number ?? 0;
   const endsAt = state?.endsAt ?? null;
+  const serverNow = state?.serverNow;
   const melody = state?.currentQuestion?.melody;
   const places = Math.min(3, state?.leaderboard.length ?? 0);
+  const clockOffsetRef = useRef(0);
+
+  useEffect(() => {
+    if (serverNow !== undefined) {
+      clockOffsetRef.current = serverNow - Date.now();
+    }
+  }, [serverNow]);
 
   // Sees the latest melody and podium size without them being effect
   // dependencies, so a state rebroadcast within a phase doesn't replay it.
@@ -31,6 +39,7 @@ export function useHostSounds(state: PublicGameState | null): void {
         sounds.questionStart();
         // Tunes play twice so everyone gets a proper listen.
         if (melody) {
+          stopMelody();
           const again = MELODY_GAP_SECONDS * 2 + melodySeconds(melody);
           stops.push(playMelody(melody, MELODY_GAP_SECONDS));
           stops.push(playMelody(melody, again));
@@ -68,7 +77,9 @@ export function useHostSounds(state: PublicGameState | null): void {
     }
     let lastSecond = Infinity;
     const timer = setInterval(() => {
-      const secondsLeft = Math.ceil((endsAt - Date.now()) / 1000);
+      const secondsLeft = Math.ceil(
+        (endsAt - (Date.now() + clockOffsetRef.current)) / 1000,
+      );
       if (secondsLeft === lastSecond) {
         return;
       }

@@ -117,11 +117,8 @@ export interface PublicGameState {
   /** Who picked each option, during the reveal. Null when votes are anonymous. */
   optionVoters: string[][] | null;
   leaderboard: LeaderboardRow[];
-}
-
-export interface CategorySummary {
-  name: string;
-  count: number;
+  /** Server wall-clock timestamp when this snapshot was built, for clock-skew correction. */
+  serverNow?: number;
 }
 
 export type JoinAck =
@@ -129,5 +126,5 @@ export type JoinAck =
   | { ok: false; error: string };
 
 export type ObserverJoinAck =
-  | { ok: true; state: PublicGameState; categories: CategorySummary[] }
+  | { ok: true; state: PublicGameState; hostToken: string }
   | { ok: false; error: string };

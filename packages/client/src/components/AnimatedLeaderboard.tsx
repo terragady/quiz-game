@@ -7,6 +7,7 @@ import {
   lerpScore,
   orderIds,
   previousScoreOf,
+  ranksOf,
   standingsSignature,
 } from './leaderboardAnimation.js';
 import { StreakBadge } from './StreakBadge.js';
@@ -60,11 +61,14 @@ function CountingLeaderboard({ rows }: { rows: LeaderboardRow[] }) {
     };
   }, []);
 
-  const order =
-    stage === 'final'
-      ? orderIds(rows, (row) => row.score)
-      : orderIds(rows, previousScoreOf);
+  const scoreOf =
+    stage === 'final' ? (row: LeaderboardRow) => row.score : previousScoreOf;
+  const order = orderIds(rows, scoreOf);
   const positionOf = new Map(order.map((id, index) => [id, index]));
+  const rankOf =
+    stage === 'final'
+      ? new Map(rows.map((row) => [row.playerId, row.rank]))
+      : ranksOf(rows, previousScoreOf);
 
   return (
     <div
@@ -73,17 +77,18 @@ function CountingLeaderboard({ rows }: { rows: LeaderboardRow[] }) {
     >
       {rows.map((row) => {
         const position = positionOf.get(row.playerId) ?? 0;
-        const isTopThree = stage === 'final' && position < 3;
+        const rank = rankOf.get(row.playerId) ?? position + 1;
+        const isTopThree = stage === 'final' && rank <= 3;
         return (
           <div
             key={row.playerId}
-            className={`arow ${isTopThree ? medalClass[position] : ''}`}
+            className={`arow ${isTopThree ? medalClass[rank - 1] : ''}`}
             style={{
               transform: `translateY(${position * ROW_STEP}px)`,
               transition: stage === 'previous' ? 'none' : 'transform 0.7s ease',
             }}
           >
-            <span className="leaderboard__rank">{position + 1}</span>
+            <span className="leaderboard__rank">{rank}</span>
             <span className="leaderboard__name">{row.nickname}</span>
             {stage !== 'previous' && <StreakBadge streak={row.streak} />}
             {stage !== 'previous' && <PointsDelta points={row.lastPoints} />}

@@ -4,13 +4,11 @@ import type {
   JoinAck,
   ObserverJoinAck,
   PublicGameState,
-  PublicQuestion,
   Role,
 } from './types.js';
 
 export interface ServerToClientEvents {
   gameState: (state: PublicGameState) => void;
-  questionStarted: (question: PublicQuestion, endsAt: number) => void;
   answerResult: (result: AnswerResult) => void;
   errorMessage: (message: string) => void;
   reaction: (payload: { nickname: string; emoji: string }) => void;
@@ -18,7 +16,7 @@ export interface ServerToClientEvents {
 
 export interface ClientToServerEvents {
   hostJoin: (
-    payload: { code?: string },
+    payload: { code?: string; hostToken?: string },
     ack: (result: ObserverJoinAck) => void,
   ) => void;
   playerJoin: (
@@ -41,7 +39,7 @@ export interface ClientToServerEvents {
 export type InterServerEvents = Record<string, never>;
 
 export interface SocketData {
-  role: Role;
-  code: string;
+  role?: Role;
+  code?: string;
   playerId?: string;
 }

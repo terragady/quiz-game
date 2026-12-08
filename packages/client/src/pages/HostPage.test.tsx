@@ -66,7 +66,7 @@ describe('HostPage', () => {
         ],
         playerCount: 1,
       }),
-      categories: [{ name: 'Science', count: 5 }],
+      hostToken: 'tok-1',
     }));
   });
 
@@ -140,7 +140,7 @@ describe('HostPage', () => {
     fake.respondToAck('hostJoin', () => ({
       ok: true,
       state: baseState({ players: [], playerCount: 0 }),
-      categories: [{ name: 'Science', count: 5 }],
+      hostToken: 'tok-1',
     }));
     renderHost(fake);
 
@@ -497,6 +497,85 @@ describe('HostPage', () => {
     const rest = screen.getByText('Player 8').closest('ol');
     expect(rest).toHaveClass('leaderboard--two-columns');
     expect(rest).toHaveTextContent('Player 4');
+  });
+
+  it('rejoins the room with its hostToken when the socket reconnects', () => {
+    renderHost(fake);
+    expect(fake.emittedArgs('hostJoin')).toHaveLength(1);
+
+    act(() => fake.serverEmit('connect'));
+
+    expect(fake.emittedArgs('hostJoin')).toHaveLength(2);
+    expect(fake.emittedArgs('hostJoin')[1]?.[0]).toEqual({
+      code: 'WXYZ',
+      hostToken: 'tok-1',
+    });
+  });
+
+  it('creates a fresh room if rejoining a stored room is rejected', () => {
+    localStorage.setItem('quiz.hostCode', 'STAL');
+    localStorage.setItem('quiz.hostToken', 'bad-token');
+    let calls = 0;
+    fake.respondToAck('hostJoin', () => {
+      calls += 1;
+      if (calls === 1) {
+        return { ok: false, error: 'Not authorized to host this game.' };
+      }
+      return {
+        ok: true,
+        state: baseState({ code: 'NEWW' }),
+        hostToken: 'tok-2',
+      };
+    });
+
+    renderHost(fake);
+
+    expect(fake.emittedArgs('hostJoin')).toHaveLength(2);
+    expect(screen.getByText('NEWW')).toBeInTheDocument();
+    expect(localStorage.getItem('quiz.hostCode')).toBe('NEWW');
+    expect(localStorage.getItem('quiz.hostToken')).toBe('tok-2');
+  });
+
+  it('shows matching medals for tied players on the final podium', () => {
+    renderHost(fake);
+    act(() =>
+      fake.serverEmit(
+        'gameState',
+        baseState({
+          phase: 'ended',
+          leaderboard: [
+            {
+              playerId: 'p1',
+              nickname: 'Alice',
+              score: 1000,
+              rank: 1,
+              lastPoints: 0,
+              streak: 0,
+            },
+            {
+              playerId: 'p2',
+              nickname: 'Bob',
+              score: 1000,
+              rank: 1,
+              lastPoints: 0,
+              streak: 0,
+            },
+            {
+              playerId: 'p3',
+              nickname: 'Carol',
+              score: 500,
+              rank: 3,
+              lastPoints: 0,
+              streak: 0,
+            },
+          ],
+        }),
+      ),
+    );
+
+    const podium = screen.getByRole('list', { name: 'Podium' });
+    expect(podium.textContent?.match(/🥇/g)).toHaveLength(2);
+    expect(podium.textContent?.match(/🥉/g)).toHaveLength(1);
   });
 
   it('hands out end-of-game awards from the players stats', () => {

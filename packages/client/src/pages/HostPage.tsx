@@ -27,18 +27,41 @@ import { useWakeLock } from '../hooks/useWakeLock.js';
 import { getSettingsErrors, hasSettingsErrors } from '../settingsValidation.js';
 
 const HOST_CODE_KEY = 'quiz.hostCode';
+const HOST_TOKEN_KEY = 'quiz.hostToken';
 
-function readStoredCode(): string | undefined {
+interface HostSession {
+  code: string;
+  hostToken?: string;
+}
+
+function readStoredSession(): HostSession | null {
   try {
-    return localStorage.getItem(HOST_CODE_KEY) ?? undefined;
+    const code = localStorage.getItem(HOST_CODE_KEY);
+    if (!code) {
+      return null;
+    }
+    const hostToken = localStorage.getItem(HOST_TOKEN_KEY) ?? undefined;
+    return { code, hostToken };
   } catch {
-    return undefined;
+    return null;
   }
 }
 
-function storeCode(code: string): void {
+function storeSession(session: HostSession): void {
   try {
-    localStorage.setItem(HOST_CODE_KEY, code);
+    localStorage.setItem(HOST_CODE_KEY, session.code);
+    if (session.hostToken) {
+      localStorage.setItem(HOST_TOKEN_KEY, session.hostToken);
+    }
+  } catch {
+    void 0;
+  }
+}
+
+function clearStoredSession(): void {
+  try {
+    localStorage.removeItem(HOST_CODE_KEY);
+    localStorage.removeItem(HOST_TOKEN_KEY);
   } catch {
     void 0;
   }
@@ -185,7 +208,7 @@ function HostBody({
       return (
         <div className="stack screen--center">
           <h1>Get ready!</h1>
-          <Countdown endsAt={state.endsAt} />
+          <Countdown endsAt={state.endsAt} serverNow={state.serverNow} />
           <p className="muted">The quiz is about to start…</p>
         </div>
       );
@@ -231,7 +254,9 @@ function HostBody({
               {state.answeredCount}/{state.playerCount} answered
             </span>
           </div>
-          {!revealing && <Countdown endsAt={state.endsAt} />}
+          {!revealing && (
+            <Countdown endsAt={state.endsAt} serverNow={state.serverNow} />
+          )}
           <h1 className="question-text">{question.text}</h1>
           {question.melody && !revealing && (
             <TunePlayer melody={question.melody} />
@@ -314,6 +339,8 @@ export function HostPage() {
   const [settings, setSettings] = useState<GameSettings>(DEFAULT_SETTINGS);
   const { toasts, push: pushToast, dismiss: dismissToast } = useToasts();
   const connectedRef = useRef<Map<string, boolean> | null>(null);
+  const hostSessionRef = useRef<HostSession | null>(readStoredSession());
+  const joinInFlightRef = useRef(false);
   useHostSounds(state);
   useWakeLock(state !== null && state.phase !== 'ended');
 
@@ -337,44 +364,87 @@ export function HostPage() {
   }, [state, pushToast]);
 
   const join = useCallback(
-    (code?: string) => {
-      socket.emit('hostJoin', { code }, (ack: ObserverJoinAck) => {
-        if (ack.ok) {
-          setState(ack.state);
-          storeCode(ack.state.code);
-        }
-      });
+    (session?: HostSession | null) => {
+      const requestJoin = (target?: HostSession | null) => {
+        joinInFlightRef.current = true;
+        socket.emit(
+          'hostJoin',
+          { code: target?.code, hostToken: target?.hostToken },
+          (ack: ObserverJoinAck) => {
+            joinInFlightRef.current = false;
+            if (ack.ok) {
+              const nextSession: HostSession = {
+                code: ack.state.code,
+                hostToken: ack.hostToken,
+              };
+              hostSessionRef.current = nextSession;
+              setState(ack.state);
+              storeSession(nextSession);
+            } else if (target?.code) {
+              hostSessionRef.current = null;
+              clearStoredSession();
+              requestJoin(null);
+            }
+          },
+        );
+      };
+      requestJoin(session);
     },
     [socket, setState],
   );
 
   useEffect(() => {
-    join(readStoredCode());
+    join(hostSessionRef.current);
   }, [join]);
+
+  useEffect(() => {
+    const onConnect = () => {
+      if (!joinInFlightRef.current) {
+        join(hostSessionRef.current);
+      }
+    };
+    const onDisconnect = () => {
+      joinInFlightRef.current = false;
+    };
+    socket.on('connect', onConnect);
+    socket.on('disconnect', onDisconnect);
+    return () => {
+      socket.off('connect', onConnect);
+      socket.off('disconnect', onDisconnect);
+    };
+  }, [socket, join]);
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && !socket.connected) {
+        socket.connect();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [socket]);
 
   const phase = state?.phase;
   const roomCode = state?.code;
   useEffect(() => {
     if (phase === 'ended') {
-      try {
-        localStorage.removeItem(HOST_CODE_KEY);
-      } catch {
-        void 0;
-      }
+      clearStoredSession();
     } else if (phase === 'lobby' && roomCode) {
       // Back in the lobby after "Play again": remember the room again so
       // refreshing the TV keeps it.
-      storeCode(roomCode);
+      storeSession({
+        code: roomCode,
+        hostToken: hostSessionRef.current?.hostToken,
+      });
     }
   }, [phase, roomCode]);
 
   const startNewGame = useCallback(() => {
-    try {
-      localStorage.removeItem(HOST_CODE_KEY);
-    } catch {
-      void 0;
-    }
-    join(undefined);
+    hostSessionRef.current = null;
+    clearStoredSession();
+    join(null);
   }, [join]);
 
   const playAgain = useCallback(() => {

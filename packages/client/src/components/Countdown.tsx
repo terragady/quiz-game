@@ -1,16 +1,30 @@
 import { useEffect, useState } from 'react';
 
-function remainingMs(endsAt: number): number {
-  return Math.max(0, endsAt - Date.now());
+function remainingMs(endsAt: number, clockOffsetMs: number): number {
+  return Math.max(0, endsAt - (Date.now() + clockOffsetMs));
 }
 
-function CountdownTimer({ endsAt }: { endsAt: number }) {
-  const [remaining, setRemaining] = useState(() => remainingMs(endsAt));
+function CountdownTimer({
+  endsAt,
+  serverNow,
+}: {
+  endsAt: number;
+  serverNow?: number;
+}) {
+  const [clockOffsetMs] = useState(() =>
+    serverNow !== undefined ? serverNow - Date.now() : 0,
+  );
+  const [remaining, setRemaining] = useState(() =>
+    remainingMs(endsAt, clockOffsetMs),
+  );
 
   useEffect(() => {
-    const id = setInterval(() => setRemaining(remainingMs(endsAt)), 250);
+    const id = setInterval(
+      () => setRemaining(remainingMs(endsAt, clockOffsetMs)),
+      250,
+    );
     return () => clearInterval(id);
-  }, [endsAt]);
+  }, [endsAt, clockOffsetMs]);
 
   const seconds = Math.ceil(remaining / 1000);
   return (
@@ -20,10 +34,16 @@ function CountdownTimer({ endsAt }: { endsAt: number }) {
   );
 }
 
-export function Countdown({ endsAt }: { endsAt: number | null }) {
+export function Countdown({
+  endsAt,
+  serverNow,
+}: {
+  endsAt: number | null;
+  serverNow?: number;
+}) {
   if (endsAt === null) {
     return null;
   }
   // A new deadline remounts the timer, so it starts from the right number.
-  return <CountdownTimer key={endsAt} endsAt={endsAt} />;
+  return <CountdownTimer key={endsAt} endsAt={endsAt} serverNow={serverNow} />;
 }

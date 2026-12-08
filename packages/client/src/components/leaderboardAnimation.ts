@@ -15,6 +15,27 @@ export function orderIds(
     .map((row) => row.playerId);
 }
 
+export function ranksOf(
+  rows: LeaderboardRow[],
+  scoreOf: (row: LeaderboardRow) => number,
+): Map<string, number> {
+  const sorted = rows.toSorted(
+    (a, b) => scoreOf(b) - scoreOf(a) || a.nickname.localeCompare(b.nickname),
+  );
+  const ranks = new Map<string, number>();
+  let rank = 0;
+  let previousScore: number | null = null;
+  sorted.forEach((row, index) => {
+    const score = scoreOf(row);
+    if (previousScore === null || score !== previousScore) {
+      rank = index + 1;
+      previousScore = score;
+    }
+    ranks.set(row.playerId, rank);
+  });
+  return ranks;
+}
+
 function clamp01(t: number): number {
   return Math.max(0, Math.min(1, t));
 }

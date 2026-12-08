@@ -87,8 +87,11 @@ function connect(): ClientSocket {
 function hostJoin(
   socket: ClientSocket,
   code?: string,
+  hostToken?: string,
 ): Promise<ObserverJoinAck> {
-  return new Promise((resolve) => socket.emit('hostJoin', { code }, resolve));
+  return new Promise((resolve) =>
+    socket.emit('hostJoin', { code, hostToken }, resolve),
+  );
 }
 
 function playerJoin(
@@ -111,14 +114,6 @@ function playerRejoin(
   );
 }
 
-function nextQuestion(socket: ClientSocket): Promise<[PublicQuestion, number]> {
-  return new Promise((resolve) =>
-    socket.once('questionStarted', (question, endsAt) =>
-      resolve([question, endsAt]),
-    ),
-  );
-}
-
 function waitForState(
   socket: ClientSocket,
   predicate: (state: PublicGameState) => boolean,
@@ -134,6 +129,16 @@ function waitForState(
   });
 }
 
+async function nextQuestion(
+  socket: ClientSocket,
+): Promise<[PublicQuestion, number]> {
+  const state = await waitForState(
+    socket,
+    (s) => s.phase === 'question' && s.currentQuestion !== null,
+  );
+  return [state.currentQuestion!, state.endsAt!];
+}
+
 describe('GameService integration', () => {
   it('runs a full round: join, start, answer, reveal, leaderboard', async () => {
     const host = connect();
@@ -144,7 +149,7 @@ describe('GameService integration', () => {
     }
     const code = hostAck.state.code;
     expect(code).toHaveLength(4);
-    expect(hostAck.categories.length).toBeGreaterThan(0);
+    expect(hostAck.hostToken).toBeTruthy();
 
     const player = connect();
     const hostSeesPlayer = waitForState(host, (s) => s.players.length === 1);
@@ -331,7 +336,7 @@ describe('GameService integration', () => {
     expect(revealState.revealedCorrectIndex).toBe(correctOption);
   });
 
-  it('gives each host its own room, and rejoins an existing room by code', async () => {
+  it('gives each host its own room, rejoins with its token, and rejects unauthorized takeovers', async () => {
     const host1 = connect();
     const ack1 = await hostJoin(host1);
     const host2 = connect();
@@ -345,8 +350,13 @@ describe('GameService integration', () => {
 
     const player = connect();
     await playerJoin(player, ack1.state.code, 'Alice');
+
+    const intruder = connect();
+    const intruderAck = await hostJoin(intruder, ack1.state.code, 'wrong');
+    expect(intruderAck.ok).toBe(false);
+
     const rejoin = connect();
-    const rejoinAck = await hostJoin(rejoin, ack1.state.code);
+    const rejoinAck = await hostJoin(rejoin, ack1.state.code, ack1.hostToken);
     expect(rejoinAck.ok).toBe(true);
     if (!rejoinAck.ok) {
       return;
@@ -621,5 +631,79 @@ describe('GameService play again', () => {
     );
     host.emit('hostPlayAgain');
     expect(await hostError).toBe('The game has not ended yet.');
+  });
+});
+
+describe('GameService robustness', () => {
+  it('detaches a socket from its old room when joining another room', async () => {
+    const hostA = connect();
+    const ackA = await hostJoin(hostA);
+    const hostB = connect();
+    const ackB = await hostJoin(hostB);
+    if (!ackA.ok || !ackB.ok) {
+      throw new Error('host join failed');
+    }
+
+    const player = connect();
+    await playerJoin(player, ackA.state.code, 'Alice');
+
+    const hostASeesOffline = waitForState(hostA, (s) =>
+      s.players.some((p) => p.nickname === 'Alice' && !p.connected),
+    );
+    const joinB = await playerJoin(player, ackB.state.code, 'Alice');
+    expect(joinB.ok).toBe(true);
+    await hostASeesOffline;
+
+    // Room A events must no longer reach the player after joining Room B.
+    const receivedCodes: string[] = [];
+    player.on('gameState', (s) => receivedCodes.push(s.code));
+    hostA.emit('hostEnd');
+    await waitForState(hostA, (s) => s.phase === 'ended');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(receivedCodes).not.toContain(ackA.state.code);
+  });
+
+  it('handles malformed payloads without crashing the server', async () => {
+    const socket = connect();
+    await new Promise<void>((resolve) => socket.once('connect', resolve));
+
+    const bad = socket as unknown as {
+      emit: (event: string, ...args: unknown[]) => void;
+    };
+    bad.emit('hostJoin', null);
+    bad.emit('playerJoin', null);
+    bad.emit('playerRejoin', { code: 123, playerId: null });
+    bad.emit('submitAnswer', null);
+    bad.emit('sendReaction', 42);
+
+    const ack = await hostJoin(socket);
+    expect(ack.ok).toBe(true);
+  });
+
+  it('enforces the maxRooms cap', async () => {
+    const server = createGameServer(pool, { maxRooms: 1 });
+    await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
+    const capPort = (server.httpServer.address() as AddressInfo).port;
+    const local: ClientSocket[] = [];
+    const localConnect = (): ClientSocket => {
+      const s: ClientSocket = createClient(`http://localhost:${capPort}`, {
+        forceNew: true,
+        transports: ['websocket'],
+      });
+      local.push(s);
+      return s;
+    };
+    try {
+      const first = await hostJoin(localConnect());
+      const second = await hostJoin(localConnect());
+      expect(first.ok).toBe(true);
+      expect(second.ok).toBe(false);
+    } finally {
+      for (const s of local) {
+        s.disconnect();
+      }
+      server.service.dispose();
+      await new Promise<void>((resolve) => server.io.close(() => resolve()));
+    }
   });
 });

@@ -178,19 +178,27 @@ export function SettingsForm({
           disabled={disabled}
           onChange={(e) => {
             const autoAdvance = e.target.checked;
+            const revealValid =
+              Number.isInteger(settings.revealSeconds) &&
+              settings.revealSeconds >= SETTINGS_LIMITS.minRevealSeconds &&
+              settings.revealSeconds <= SETTINGS_LIMITS.maxRevealSeconds;
+            const leaderboardValid =
+              Number.isInteger(settings.leaderboardSeconds) &&
+              settings.leaderboardSeconds >=
+                SETTINGS_LIMITS.minLeaderboardSeconds &&
+              settings.leaderboardSeconds <=
+                SETTINGS_LIMITS.maxLeaderboardSeconds;
             update(
               autoAdvance
                 ? { autoAdvance }
                 : {
                     autoAdvance,
-                    revealSeconds: Number.isNaN(settings.revealSeconds)
-                      ? DEFAULT_SETTINGS.revealSeconds
-                      : settings.revealSeconds,
-                    leaderboardSeconds: Number.isNaN(
-                      settings.leaderboardSeconds,
-                    )
-                      ? DEFAULT_SETTINGS.leaderboardSeconds
-                      : settings.leaderboardSeconds,
+                    revealSeconds: revealValid
+                      ? settings.revealSeconds
+                      : DEFAULT_SETTINGS.revealSeconds,
+                    leaderboardSeconds: leaderboardValid
+                      ? settings.leaderboardSeconds
+                      : DEFAULT_SETTINGS.leaderboardSeconds,
                   },
             );
           }}
